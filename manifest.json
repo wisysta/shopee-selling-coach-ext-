@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Shopee Selling Coach → home-ai",
+  "version": "1.1.5",
+  "description": "Capture seller-coach trending-products API responses and send them to your home-ai server.",
+  "permissions": ["storage", "scripting", "tabs"],
+  "host_permissions": [
+    "https://banhang.shopee.vn/*",
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "dist/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Selling Coach capture"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://banhang.shopee.vn/*"],
+      "js": ["dist/content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

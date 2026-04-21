@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Selling Coach</title>
+    <style>
+      :root {
+        font-family: system-ui, sans-serif;
+        font-size: 13px;
+      }
+      body {
+        width: 360px;
+        margin: 0;
+        padding: 12px;
+        box-sizing: border-box;
+      }
+      h1 {
+        font-size: 14px;
+        margin: 0 0 10px;
+        font-weight: 600;
+      }
+      label {
+        display: block;
+        margin-top: 8px;
+        color: #444;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        margin-top: 4px;
+        padding: 6px 8px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+      }
+      button {
+        margin-top: 10px;
+        margin-right: 6px;
+        padding: 6px 10px;
+        border-radius: 4px;
+        border: 1px solid #888;
+        background: #f4f4f4;
+        cursor: pointer;
+      }
+      button.primary {
+        background: #1a73e8;
+        color: #fff;
+        border-color: #1557b0;
+      }
+      button.danger {
+        background: #ea4335;
+        color: #fff;
+        border-color: #c5221f;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      #statusBox {
+        margin-top: 10px;
+        padding: 8px;
+        background: #f8f9fa;
+        border-radius: 4px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 11px;
+        line-height: 1.45;
+        min-height: 5em;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+      .hint {
+        font-size: 11px;
+        color: #666;
+        margin-top: 8px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      details {
+        margin-top: 10px;
+        border: 1px solid #e0e0e0;
+        border-radius: 4px;
+        padding: 4px 8px;
+        background: #fafafa;
+      }
+      details summary {
+        cursor: pointer;
+        font-size: 12px;
+        color: #444;
+        padding: 2px 0;
+        user-select: none;
+      }
+      details[open] summary {
+        margin-bottom: 4px;
+      }
+      .save-flash {
+        display: inline-block;
+        margin-left: 6px;
+        font-size: 11px;
+        color: #1a7f37;
+        opacity: 0;
+        transition: opacity 0.2s ease;
+      }
+      .save-flash.visible {
+        opacity: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Shopee Selling Coach <span id="saveFlash" class="save-flash">Saved</span></h1>
+    <div class="row">
+      <button type="button" class="primary" id="initBtn" title="Deletes today's plans, reloads this tab, and rebuilds plans from the category API.">Initialize</button>
+      <button type="button" id="itemCrawl" title="Requires today's plan rows before it can run.">Item crawl</button>
+      <button type="button" class="danger" id="stopBtn">Stop</button>
+    </div>
+    <div id="statusBox">Loading…</div>
+    <p class="hint">
+      1) <strong>Initialize</strong> clears today's plans and reloads the tab automatically. Plans are created when the category API responds.<br/>
+      2) After plans exist, <strong>Item crawl</strong> is enabled to walk categories and capture items in rank order.
+    </p>
+    <details id="connDetails">
+      <summary>Connection</summary>
+      <label>home-ai Base URL <input type="url" id="baseUrl" placeholder="http://localhost:3000" /></label>
+      <label>Extension secret <input type="password" id="secret" autocomplete="off" /></label>
+    </details>
+    <details>
+      <summary>Run options</summary>
+      <label>Delay after switching category (ms)
+        <input type="number" id="categoryDelay" min="600" step="100" value="1500" />
+      </label>
+      <label>Delay between keyword clicks (ms)
+        <input type="number" id="keywordDelay" min="500" step="100" value="1500" />
+      </label>
+    </details>
+    <script type="module" src="dist/popup.js"></script>
+  </body>
+</html>
