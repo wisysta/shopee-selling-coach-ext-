@@ -108,6 +108,15 @@
       .save-flash.visible {
         opacity: 1;
       }
+      .hint-host {
+        display: block;
+        margin-top: 4px;
+        font-size: 11px;
+        color: #555;
+      }
+      .hint-host.warn {
+        color: #c5221f;
+      }
     </style>
   </head>
   <body>
@@ -119,12 +128,16 @@
     </div>
     <div id="statusBox">Loading…</div>
     <p class="hint">
-      1) <strong>Initialize</strong> clears today's plans and reloads the tab automatically. Plans are created when the category API responds.<br/>
-      2) After plans exist, <strong>Item crawl</strong> is enabled to walk categories and capture items in rank order.
+      1) <strong>Initialize</strong> wipes today's collection and reloads this tab to rebuild it from Shopee's category API.<br/>
+      2) Once plans exist, <strong>Item crawl</strong> walks each category and captures items in rank order.<br/>
+      3) <strong>Stop</strong> flushes the current batch to the server, then halts. Resuming picks up where you left off.
     </p>
     <details id="connDetails">
       <summary>Connection</summary>
-      <label>home-ai Base URL <input type="url" id="baseUrl" placeholder="http://localhost:3000" /></label>
+      <label>home-ai Base URL
+        <input type="url" id="baseUrl" placeholder="http://localhost:3000" />
+        <small id="baseUrlHost" class="hint-host"></small>
+      </label>
       <label>Extension secret <input type="password" id="secret" autocomplete="off" /></label>
     </details>
     <details>

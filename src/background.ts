@@ -3,6 +3,7 @@ const STORAGE_LAST_POST_AT = "sellingCoachLastPostAt";
 const STORAGE_LAST_POST_INSERTED = "sellingCoachLastPostInserted";
 
 const MAIN_HOOK_SCRIPT_ID = "shopee-selling-coach-main-hook";
+const SHOPEE_ORIGIN = "https://banhang.shopee.vn";
 
 type CaptureMsg = {
   kind: "category" | "item";
@@ -13,12 +14,53 @@ type CaptureMsg = {
   planOnlyCreate?: boolean;
 };
 
+/** Must be called from our own extension (popup/content). Blocks cross-extension calls. */
+function isInternalSender(sender: chrome.runtime.MessageSender): boolean {
+  return sender.id === chrome.runtime.id;
+}
+
+/** The caller must be a content script attached to a banhang.shopee.vn tab. */
+function isShopeeTabSender(sender: chrome.runtime.MessageSender): boolean {
+  const url = sender.tab?.url;
+  return (
+    isInternalSender(sender) &&
+    sender.tab?.id != null &&
+    typeof url === "string" &&
+    url.startsWith(`${SHOPEE_ORIGIN}/`)
+  );
+}
+
+async function isShopeeTab(tabId: number): Promise<boolean> {
+  try {
+    const t = await chrome.tabs.get(tabId);
+    return Boolean(t?.url?.startsWith(`${SHOPEE_ORIGIN}/`));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates the user-entered Base URL so a typo cannot send the Bearer token
+ * to an arbitrary origin. We only require a parseable http(s) URL; manifest
+ * `host_permissions` already constrains which hosts the extension can call.
+ */
+function isValidBaseUrl(raw: string | undefined | null): raw is string {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 async function getConfig(): Promise<{ baseUrl: string; secret: string } | null> {
   const s = await chrome.storage.local.get(["homeAiBaseUrl", "extensionSecret"]);
-  const baseUrl = (s.homeAiBaseUrl as string | undefined)?.replace(/\/$/, "");
+  const raw = (s.homeAiBaseUrl as string | undefined)?.trim().replace(/\/$/, "");
   const secret = s.extensionSecret as string | undefined;
-  if (!baseUrl || !secret) return null;
-  return { baseUrl, secret };
+  if (!raw || !secret) return null;
+  if (!isValidBaseUrl(raw)) return null;
+  return { baseUrl: raw, secret };
 }
 
 async function registerMainWorldHookAtDocumentStart() {
@@ -166,10 +208,22 @@ async function runInitOrchestrator(
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === "INJECT_MAIN" && sender.tab?.id != null) {
+  // Cross-extension messages would still go through onMessageExternal (not this
+  // listener) unless externally_connectable is set, but we defence-in-depth
+  // reject any non-internal sender anyway.
+  if (!isInternalSender(sender)) {
+    sendResponse({ ok: false, reason: "forbidden_sender" });
+    return false;
+  }
+
+  if (message?.type === "INJECT_MAIN") {
+    if (!isShopeeTabSender(sender)) {
+      sendResponse({ ok: false, reason: "forbidden_tab" });
+      return false;
+    }
     chrome.scripting
       .executeScript({
-        target: { tabId: sender.tab.id },
+        target: { tabId: sender.tab!.id! },
         files: ["dist/inject-main.js"],
         world: "MAIN",
       })
@@ -179,6 +233,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "CAPTURE_BATCH") {
+    if (!isShopeeTabSender(sender)) {
+      sendResponse({ ok: false, reason: "forbidden_tab" });
+      return false;
+    }
     void (async () => {
       const events = (message.events ?? []) as CaptureMsg[];
       if (events.length === 0) {
@@ -189,7 +247,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!cfg) {
         await chrome.storage.local.set({
           [STORAGE_LAST_ERROR]:
-            "Missing Base URL or secret. Enter them in the popup.",
+            "Missing or invalid Base URL / secret. Open the popup and re-enter.",
         });
         sendResponse({ ok: false, reason: "no_config" });
         return;
@@ -266,16 +324,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "START_INIT") {
+    // Must come from our popup (no sender.tab) targeting a shopee tab.
+    if (sender.tab) {
+      sendResponse({ ok: false, reason: "forbidden_sender" });
+      return false;
+    }
     const tabId = Number(message.tabId);
     if (!Number.isFinite(tabId)) {
       sendResponse({ ok: false, reason: "invalid_tab" });
       return false;
     }
-    void runInitOrchestrator(tabId).then((res) => sendResponse(res));
+    void (async () => {
+      if (!(await isShopeeTab(tabId))) {
+        sendResponse({ ok: false, reason: "not_shopee_tab" });
+        return;
+      }
+      const res = await runInitOrchestrator(tabId);
+      sendResponse(res);
+    })();
     return true;
   }
 
   if (message?.type === "RESET_PLAN") {
+    // Popup-only action.
+    if (sender.tab) {
+      sendResponse({ ok: false, reason: "forbidden_sender" });
+      return false;
+    }
     void postReset().then((res) => sendResponse(res));
     return true;
   }

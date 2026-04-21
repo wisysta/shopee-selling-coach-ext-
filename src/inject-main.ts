@@ -22,20 +22,21 @@ function emit(kind: "category" | "item", url: string, body: unknown) {
   );
 }
 
+const ALLOWED_HOST = "banhang.shopee.vn";
+
 function classifyUrl(url: string): "category" | "item" | null {
-  if (!url.includes("seller-coach")) return null;
-  let path = url;
+  // Host-pinned + full path match: reject third-party hosts and any path that
+  // contains "seller-coach" merely as a substring.
   try {
-    path = url.includes("://")
-      ? new URL(url, location.href).pathname
-      : url.split("?")[0].split("#")[0];
+    const u = new URL(url, location.href);
+    if (u.hostname !== ALLOWED_HOST) return null;
+    const p = u.pathname;
+    if (/\/seller-coach\/trending-products\/category(\/|$)/i.test(p)) return "category";
+    if (/\/seller-coach\/trending-products\/item(\/|$)/i.test(p)) return "item";
+    return null;
   } catch {
-    path = url.split("?")[0];
+    return null;
   }
-  // Segment-based match so /categories does not false-match /category
-  if (/\/category(\/|$|\?)/i.test(path)) return "category";
-  if (/\/item(\/|$|\?)/i.test(path)) return "item";
-  return null;
 }
 
 function tryEmitFromUrl(url: string, text: string) {
@@ -66,7 +67,7 @@ if (!window.__SHOPEE_SELLING_COACH_HOOKED__) {
           : input instanceof URL
             ? input.href
             : input.url;
-      if (!url || !url.includes("seller-coach")) return res;
+      if (!url || !classifyUrl(url)) return res;
       const clone = res.clone();
       void clone.text().then((text) => {
         tryEmitFromUrl(url, text);
@@ -98,7 +99,7 @@ if (!window.__SHOPEE_SELLING_COACH_HOOKED__) {
   ) {
     const xhr = this as XMLHttpRequest & { __scoach_url?: string };
     const url = xhr.__scoach_url;
-    if (url && url.includes("seller-coach")) {
+    if (url && classifyUrl(url)) {
       xhr.addEventListener("load", function () {
         try {
           tryEmitFromUrl(url, xhr.responseText);

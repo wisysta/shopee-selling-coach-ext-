@@ -41,12 +41,37 @@ async function loadFields() {
   if (!secret) {
     ($("connDetails") as HTMLDetailsElement).open = true;
   }
+  renderBaseUrlHost();
 }
 
 function fmtTime(iso: string): string {
   if (!iso) return "—";
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
+function parseHost(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.host;
+  } catch {
+    return null;
+  }
+}
+
+function renderBaseUrlHost() {
+  const host = parseHost(($("baseUrl") as HTMLInputElement).value.trim());
+  const el = $("baseUrlHost");
+  if (!el) return;
+  if (host) {
+    el.textContent = `Bearer token will be sent to ${host}`;
+    el.classList.remove("warn");
+  } else {
+    el.textContent = "Enter a valid http(s) URL before saving";
+    el.classList.add("warn");
+  }
 }
 
 async function refreshStatusBox() {
@@ -57,12 +82,14 @@ async function refreshStatusBox() {
     "sellingCoachLastError",
     "sellingCoachLastPostAt",
     "sellingCoachLastPostInserted",
+    "sellingCoachCrawlRunning",
   ]);
   const baseUrl = (s.homeAiBaseUrl as string | undefined)?.replace(/\/$/, "");
   const secret = s.extensionSecret as string | undefined;
   const lastErr = (s.sellingCoachLastError as string) || "";
   const lastPostAt = (s.sellingCoachLastPostAt as string) || "";
   const lastPostIn = Number(s.sellingCoachLastPostInserted ?? 0);
+  const crawlRunning = Boolean(s.sellingCoachCrawlRunning);
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const tabUrl = tab?.url;
@@ -70,7 +97,9 @@ async function refreshStatusBox() {
 
   const lines: string[] = [];
   if (tabUrl?.includes("banhang.shopee.vn")) {
-    lines.push("Tab: banhang.shopee.vn");
+    lines.push(
+      crawlRunning ? "Tab: banhang.shopee.vn · crawl running" : "Tab: banhang.shopee.vn"
+    );
   } else {
     lines.push("Tab: not the Shopee seller page");
   }
@@ -123,14 +152,26 @@ async function refreshStatusBox() {
     lines.push("Enter home-ai URL and secret (expand Connection).");
   }
 
-  // Item crawl: enabled when there is at least one plan row for today.
+  // Item crawl: enabled when there is at least one plan row for today AND no
+  // crawl is currently running. Initialize is also gated on not-running.
   const itemBtn = $("itemCrawl") as HTMLButtonElement;
-  const canItem =
-    plannedCount > 0 && Boolean(tabUrl?.includes("banhang.shopee.vn"));
+  const initBtn = $("initBtn") as HTMLButtonElement;
+  const onShopee = Boolean(tabUrl?.includes("banhang.shopee.vn"));
+  const canItem = plannedCount > 0 && onShopee && !crawlRunning;
   itemBtn.disabled = !canItem;
-  itemBtn.title = canItem
-    ? "Crawl items according to today's plan rows."
-    : "Run Initialize first to create today's plan rows.";
+  itemBtn.title = crawlRunning
+    ? "A crawl is already running. Stop it first."
+    : canItem
+      ? "Crawl items according to today's plan rows."
+      : "Run Initialize first to create today's plan rows.";
+  if (crawlRunning) {
+    initBtn.disabled = true;
+    initBtn.title = "A crawl is already running. Stop it first.";
+  } else if (!initBtn.dataset.busy) {
+    initBtn.disabled = false;
+    initBtn.title =
+      "Deletes today's plans, reloads this tab, and rebuilds plans from the category API.";
+  }
 
   box.textContent = lines.join("\n");
 }
@@ -163,6 +204,7 @@ async function persistFields() {
     categoryCrawlDelayMs,
   });
   flashSaved();
+  renderBaseUrlHost();
   await refreshStatusBox();
 }
 
@@ -205,6 +247,7 @@ async function startInit() {
   resetInitConfirm();
   const itemBtn = $("itemCrawl") as HTMLButtonElement;
   initBtn.disabled = true;
+  initBtn.dataset.busy = "1";
   itemBtn.disabled = true;
   $("statusBox").textContent =
     "Initializing… reloading the tab and waiting for the category API.\n" +
@@ -225,6 +268,7 @@ async function startInit() {
     const msg = e instanceof Error ? e.message : String(e);
     $("statusBox").textContent = `Initialize failed: ${msg}`;
   } finally {
+    delete initBtn.dataset.busy;
     initBtn.disabled = false;
     await refreshStatusBox();
   }
@@ -246,26 +290,46 @@ async function startItemCrawl() {
     Number(($("keywordDelay") as HTMLInputElement).value) || 1500
   );
   try {
-    await chrome.tabs.sendMessage(tab.id, {
+    const res = await chrome.tabs.sendMessage(tab.id, {
       type: "ITEM_CRAWL",
       categoryDelayMs,
       keywordDelayMs,
     });
-    $("statusBox").textContent = "Item crawl started. Check the Shopee tab.";
+    if (res?.ok) {
+      $("statusBox").textContent = "Item crawl started. Check the Shopee tab.";
+    } else if (res?.reason === "already_running") {
+      $("statusBox").textContent =
+        `A ${res.mode ?? ""} crawl is already running. Use Stop first.`;
+    } else {
+      $("statusBox").textContent =
+        `Could not start item crawl: ${res?.reason ?? "unknown"}.`;
+    }
   } catch {
     $("statusBox").textContent =
       "Could not reach the content script. Reload the page and try again.";
   }
+  await refreshStatusBox();
 }
 
 async function stopCrawl() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id) return;
-  try {
-    await chrome.tabs.sendMessage(tab.id, { type: "CRAWL_STOP" });
-  } catch {
-    /* ignore */
+  if (!tab?.id) {
+    $("statusBox").textContent = "No active tab to stop.";
+    return;
   }
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, { type: "CRAWL_STOP" });
+    if (res?.wasRunning) {
+      $("statusBox").textContent =
+        "Stop requested. Flushing the last batch before stopping…";
+    } else {
+      $("statusBox").textContent = "No crawl is currently running.";
+    }
+  } catch {
+    $("statusBox").textContent =
+      "Could not reach the content script (reload the tab).";
+  }
+  setTimeout(() => void refreshStatusBox(), 1200);
 }
 
 void loadFields().then(() => refreshStatusBox());
@@ -277,6 +341,8 @@ chrome.storage.onChanged.addListener(() => {
 for (const id of ["baseUrl", "secret", "keywordDelay", "categoryDelay"]) {
   $(id).addEventListener("change", () => void persistFields());
 }
+// Update the host preview as the user types so typos are visible before save.
+$("baseUrl").addEventListener("input", () => renderBaseUrlHost());
 $("initBtn").addEventListener("click", () => void startInit());
 $("itemCrawl").addEventListener("click", () => void startItemCrawl());
 $("stopBtn").addEventListener("click", () => void stopCrawl());

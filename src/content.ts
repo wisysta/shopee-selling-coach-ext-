@@ -1,5 +1,7 @@
 const MSG_TYPE = "SHOPEE_SELLING_COACH_CAPTURE";
 const EXT_SOURCE = "shopee-selling-coach-ext";
+const SHOPEE_ORIGIN = "https://banhang.shopee.vn";
+const STORAGE_RUNNING = "sellingCoachCrawlRunning";
 export {};
 
 type CrawlMode = "init" | "item" | null;
@@ -92,8 +94,17 @@ function showCrawlOverlay(title: string, descHtml: string) {
   btn.style.cssText =
     "padding:8px 16px;border-radius:8px;border:1px solid #c5221f;background:#ea4335;color:#fff;cursor:pointer;font-size:13px;font-weight:500;";
   btn.addEventListener("click", () => {
-    crawlCancelled = true;
-    hideCrawlOverlay();
+    // Flush-then-stop: let the running loop finish its finally block so
+    // already-captured items get persisted before the overlay disappears.
+    if (crawlMode !== null) {
+      crawlCancelled = true;
+      setCrawlOverlayText(
+        "Stopping",
+        "Flushing the last batch before stopping…"
+      );
+    } else {
+      hideCrawlOverlay();
+    }
   });
   card.appendChild(titleEl);
   card.appendChild(descEl);
@@ -109,11 +120,21 @@ window.addEventListener("message", (ev: MessageEvent) => {
   const d = ev.data;
   if (!d || d.type !== MSG_TYPE || d.source !== EXT_SOURCE) return;
 
-  // Always observe URLs to cache l1_cat_id so re-clicking an already-selected category still works.
-  if (typeof d.url === "string") {
-    const l1 = parseL1CatIdFromUrlString(d.url);
-    if (l1 != null) lastSeenL1CatId = l1;
+  // Page scripts share the same window and can forge messages matching the
+  // type/source literal. Extra defence: the referenced URL must be on the
+  // Shopee origin, otherwise a forged payload could point to arbitrary data.
+  if (typeof d.url !== "string") return;
+  let eventOrigin: string | null = null;
+  try {
+    eventOrigin = new URL(d.url, location.href).origin;
+  } catch {
+    return;
   }
+  if (eventOrigin !== SHOPEE_ORIGIN) return;
+
+  // Always observe URLs to cache l1_cat_id so re-clicking an already-selected category still works.
+  const l1 = parseL1CatIdFromUrlString(d.url);
+  if (l1 != null) lastSeenL1CatId = l1;
 
   if (!isCrawling()) return; // Only buffer payloads while crawling.
 
@@ -359,7 +380,10 @@ async function runInit() {
     "Initializing",
     "Collecting the Shopee category response to build today's plan rows.<br/>Please wait."
   );
-  await chrome.storage.local.set({ sellingCoachLastError: "" });
+  await chrome.storage.local.set({
+    sellingCoachLastError: "",
+    [STORAGE_RUNNING]: true,
+  });
 
   try {
     const cfg = await loadConfig();
@@ -458,7 +482,18 @@ async function runInit() {
     );
     await sleep(1000);
   } finally {
+    // Flush-then-stop: any category/item events still buffered (e.g. because
+    // the user cancelled during the drain window) should be persisted before
+    // we let go. Best-effort; errors are tolerated.
+    if (capturedEvents.length > 0) {
+      try {
+        await sendBatch();
+      } catch {
+        /* ignore */
+      }
+    }
     crawlMode = null;
+    await chrome.storage.local.set({ [STORAGE_RUNNING]: false });
     hideCrawlOverlay();
   }
 }
@@ -492,15 +527,24 @@ async function runItemCrawl(categoryDelayMs: number, keywordDelayMs: number) {
   // Reset per-run state. lastSeenL1CatId is kept (it's a cache that only helps).
   lastClickedKeywordRank = null;
   // Clear a stale error left by prior runs so the popup status reflects this run.
-  await chrome.storage.local.set({ sellingCoachLastError: "" });
+  await chrome.storage.local.set({
+    sellingCoachLastError: "",
+    [STORAGE_RUNNING]: true,
+  });
+
+  const abortWith = async (errMsg: string) => {
+    await chrome.storage.local.set({
+      sellingCoachLastError: errMsg,
+      [STORAGE_RUNNING]: false,
+    });
+    crawlMode = null;
+  };
 
   const cfg = await loadConfig();
   if (!cfg) {
-    await chrome.storage.local.set({
-      sellingCoachLastError:
-        "Configure home-ai Base URL and secret in the extension popup.",
-    });
-    crawlMode = null;
+    await abortWith(
+      "Configure home-ai Base URL and secret in the extension popup."
+    );
     return;
   }
 
@@ -512,50 +556,36 @@ async function runItemCrawl(categoryDelayMs: number, keywordDelayMs: number) {
       headers: { Authorization: `Bearer ${cfg.secret}` },
     });
     if (!res.ok) {
-      await chrome.storage.local.set({
-        sellingCoachLastError: `status API ${res.status} — stopping item crawl.`,
-      });
-      crawlMode = null;
+      await abortWith(`status API ${res.status} — stopping item crawl.`);
       return;
     }
     const j = (await res.json()) as { plannedCount?: number };
     const planned = Number(j.plannedCount ?? 0);
     if (planned === 0) {
-      await chrome.storage.local.set({
-        sellingCoachLastError:
-          "No plans for today. Run Initialize first.",
-      });
-      crawlMode = null;
+      await abortWith("No plans for today. Run Initialize first.");
       return;
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    await chrome.storage.local.set({
-      sellingCoachLastError: `status request failed: ${msg}`,
-    });
-    crawlMode = null;
+    await abortWith(`status request failed: ${msg}`);
     return;
   }
 
   const trigger = findCategorySelectTrigger();
   if (!trigger) {
-    await chrome.storage.local.set({
-      sellingCoachLastError:
-        "Could not find the category dropdown (.eds-select). Open the trending page and retry.",
-    });
-    crawlMode = null;
+    await abortWith(
+      "Could not find the category dropdown (.eds-select). Open the trending page and retry."
+    );
     return;
   }
 
   trigger.click();
   const options = await waitForCategoryOptions(trigger, 6000, 120);
   if (options.length === 0) {
-    await chrome.storage.local.set({
-      sellingCoachLastError:
-        "Could not find category options (.eds-select__options > .eds-option).",
-    });
     trigger.click();
-    crawlMode = null;
+    await abortWith(
+      "Could not find category options (.eds-select__options > .eds-option)."
+    );
     return;
   }
   const nCat = options.length;
@@ -666,31 +696,68 @@ async function runItemCrawl(categoryDelayMs: number, keywordDelayMs: number) {
       if (crawlCancelled) break;
     }
   } finally {
+    // Flush-then-stop: if the user cancelled mid-keyword-chunk, persist any
+    // events we already have before clearing state.
+    if (capturedEvents.length > 0) {
+      try {
+        await sendBatch();
+      } catch {
+        /* ignore */
+      }
+    }
     crawlMode = null;
+    await chrome.storage.local.set({ [STORAGE_RUNNING]: false });
     hideCrawlOverlay();
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === "CRAWL_STOP") {
-    crawlCancelled = true;
-    capturedEvents.length = 0;
-    crawlMode = null;
-    hideCrawlOverlay();
-    sendResponse({ ok: true });
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Runtime messages that should only originate from our popup or our own
+  // content script. Page scripts cannot send these, but we still gate on the
+  // extension id for defence-in-depth.
+  if (sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, reason: "forbidden_sender" });
     return false;
   }
+
+  if (msg?.type === "CRAWL_STOP") {
+    const wasRunning = crawlMode !== null;
+    if (wasRunning) {
+      // Do NOT drop capturedEvents or null crawlMode here. The running flow
+      // will flush them in its finally block (flush-then-stop policy).
+      crawlCancelled = true;
+      setCrawlOverlayText(
+        "Stopping",
+        "Flushing the last batch before stopping…"
+      );
+    } else {
+      hideCrawlOverlay();
+    }
+    sendResponse({ ok: true, wasRunning });
+    return false;
+  }
+
   if (msg?.type === "INIT") {
+    if (crawlMode !== null) {
+      sendResponse({ ok: false, reason: "already_running", mode: crawlMode });
+      return false;
+    }
     void runInit();
     sendResponse({ ok: true, mode: "init" });
     return false;
   }
+
   if (msg?.type === "ITEM_CRAWL") {
+    if (crawlMode !== null) {
+      sendResponse({ ok: false, reason: "already_running", mode: crawlMode });
+      return false;
+    }
     const categoryDelayMs = Math.max(600, Number(msg.categoryDelayMs) || 1500);
     const keywordDelayMs = Math.max(500, Number(msg.keywordDelayMs) || 1500);
     void runItemCrawl(categoryDelayMs, keywordDelayMs);
     sendResponse({ ok: true, mode: "item" });
     return false;
   }
+
   return false;
 });
